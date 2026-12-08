@@ -527,6 +527,7 @@ struct SearchView: View {
     @Query private var favorites: [FavoriteCall]
 
     @State private var titleQuery = ""
+    @FocusState private var searchFocused: Bool
     @State private var participantEmails: [String] = []
     @State private var dateRange: LibraryDateRange = .all
     @State private var hideInternal = false
@@ -556,25 +557,29 @@ struct SearchView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if let errorMessage {
-                    Section {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .font(.subheadline)
+            VStack(spacing: 0) {
+                titleSearchBar
+                List {
+                    if let errorMessage {
+                        Section {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.subheadline)
+                        }
                     }
-                }
 
-                if activeFilterCount > 0 {
-                    filterStatusSection
-                }
+                    if activeFilterCount > 0 {
+                        filterStatusSection
+                    }
 
-                resultsSections
+                    resultsSections
+                }
+                .contentMargins(.top, 4, for: .scrollContent)
+                .scrollDismissesKeyboard(.interactively)
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("Search")
-            .searchable(text: $titleQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search call titles")
-            .onSubmit(of: .search) { runSearch(immediate: true) }
-            .onChange(of: titleQuery) { _, _ in runSearch() }
+            .onChange(of: titleQuery) { _, newValue in runSearch(immediate: newValue.isEmpty) }
             .onChange(of: participantEmails) { _, _ in runSearch() }
             .onChange(of: dateRange) { _, _ in runSearch() }
             .onChange(of: hideInternal) { _, _ in runSearch() }
@@ -582,11 +587,18 @@ struct SearchView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        searchFocused = false
                         isShowingFilters = true
                     } label: {
                         Image(systemName: activeFilterCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                     }
                     .accessibilityLabel("Filters")
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        searchFocused = false
+                    }
                 }
             }
             .sheet(isPresented: $isShowingFilters) {
@@ -605,6 +617,37 @@ struct SearchView: View {
                 }
             }
         }
+    }
+
+    private var titleSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search call titles", text: $titleQuery)
+                .focused($searchFocused)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit {
+                    searchFocused = false
+                    runSearch(immediate: true)
+                }
+            ClearButton(text: $titleQuery)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.5)
+        )
+        .contentShape(Capsule())
+        .onTapGesture {
+            searchFocused = true
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+        .padding(.bottom, 8)
+        .background(Color(.systemGroupedBackground))
     }
 
     private var filterStatusSection: some View {
