@@ -161,6 +161,13 @@ extension Conversation {
         URL(string: "https://app.attention.tech/conversations/all-calls/\(id)")
     }
 
+    /// Internal Attention link that jumps straight to `seconds` (whole seconds).
+    /// Only works for signed-in teammates; public links require a snippet.
+    func webURL(at seconds: TimeInterval) -> URL? {
+        let wholeSeconds = max(0, Int(seconds.isFinite ? seconds : 0))
+        return URL(string: "https://app.attention.tech/conversations/all-calls/\(id)?videoStartTime=\(wholeSeconds)")
+    }
+
     init(cache: CachedConversation) {
         id = cache.id
         userUUID = nil

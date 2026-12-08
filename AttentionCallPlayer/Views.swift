@@ -551,7 +551,7 @@ struct SearchView: View {
 
     private var activeFilterCount: Int {
         participantEmails.count
-            + [titleQuery.nilIfBlank != nil, dateRange != .all, hideInternal, callsIOwn].filter { $0 }.count
+            + [dateRange != .all, hideInternal, callsIOwn].filter { $0 }.count
     }
 
     var body: some View {
@@ -572,6 +572,8 @@ struct SearchView: View {
                 resultsSections
             }
             .navigationTitle("Search")
+            .searchable(text: $titleQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search call titles")
+            .onSubmit(of: .search) { runSearch(immediate: true) }
             .onChange(of: titleQuery) { _, _ in runSearch() }
             .onChange(of: participantEmails) { _, _ in runSearch() }
             .onChange(of: dateRange) { _, _ in runSearch() }
@@ -589,7 +591,6 @@ struct SearchView: View {
             }
             .sheet(isPresented: $isShowingFilters) {
                 SearchFiltersSheet(
-                    titleQuery: $titleQuery,
                     participantEmails: $participantEmails,
                     dateRange: $dateRange,
                     hideInternal: $hideInternal,
@@ -650,7 +651,7 @@ struct SearchView: View {
                 ContentUnavailableView(
                     "No matching calls",
                     systemImage: "magnifyingglass",
-                    description: Text("Try clearing a filter or widening the date range.")
+                    description: Text("Try a different title, clear a filter, or widen the date range.")
                 )
             }
         } else {
@@ -734,18 +735,19 @@ struct SearchView: View {
         }
     }
 
-    private func runSearch() {
+    private func runSearch(immediate: Bool = false) {
         searchTask?.cancel()
         searchTask = Task {
-            // Debounce: the title field now searches as you type.
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled else { return }
+            if !immediate {
+                // Debounce: the title search bar queries as you type.
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled else { return }
+            }
             await search(resetting: true)
         }
     }
 
     private func clearAllFilters() {
-        titleQuery = ""
         participantEmails = []
         dateRange = .all
         hideInternal = false
@@ -1659,7 +1661,6 @@ struct SearchFiltersSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \SuggestedEmail.updatedAt, order: .reverse) private var suggestedEmails: [SuggestedEmail]
 
-    @Binding var titleQuery: String
     @Binding var participantEmails: [String]
     @Binding var dateRange: LibraryDateRange
     @Binding var hideInternal: Bool
@@ -1676,22 +1677,6 @@ struct SearchFiltersSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Call title") {
-                    HStack {
-                        TextField("Search call titles", text: $titleQuery)
-                            .autocorrectionDisabled()
-                        if !titleQuery.isEmpty {
-                            Button {
-                                titleQuery = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
                 Section("Participants") {
                     ForEach(participantEmails, id: \.self) { email in
                         HStack {
@@ -1767,7 +1752,6 @@ struct SearchFiltersSheet: View {
 
                 Section {
                     Button("Clear all filters", role: .destructive) {
-                        titleQuery = ""
                         emailDraft = ""
                         participantEmails = []
                         dateRange = .all
@@ -2320,6 +2304,8 @@ struct NowPlayingView: View {
     @State private var activeMatchIndex = 0
     @State private var searchScrollNonce = 0
     @FocusState private var transcriptSearchFocused: Bool
+    @State private var copyToast: String?
+    @State private var copyToastTask: Task<Void, Never>?
 
     private var speakerColors: [String: Color] {
         SpeakerPalette.colorMap(for: player.currentTranscript)
@@ -2362,13 +2348,32 @@ struct NowPlayingView: View {
                     speakerColors: speakerColors,
                     searchQuery: trimmedTranscriptQuery.count >= 2 ? trimmedTranscriptQuery : "",
                     activeSearchMatchID: activeMatchID,
-                    searchScrollNonce: searchScrollNonce
+                    searchScrollNonce: searchScrollNonce,
+                    onCopyTimestampLink: { seconds in
+                        guard let url = player.currentConversation?.webURL(at: seconds) else { return }
+                        copyLink(url, label: "Copied link at \(seconds.shortDuration)")
+                    }
                 ) { draft in
                     snippetDraft = draft
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .padding()
+            .overlay(alignment: .bottom) {
+                if let copyToast {
+                    Label(copyToast, systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color.indigo, in: Capsule())
+                        .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+                        .padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: copyToast)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -2400,13 +2405,26 @@ struct NowPlayingView: View {
                         Button("Call Details", systemImage: "info.circle") {
                             isShowingDetail = true
                         }
-                        if let webURL = player.currentConversation?.webURL {
-                            ShareLink(item: webURL) {
-                                Label("Share Call Link", systemImage: "square.and.arrow.up")
+                        if let conversation = player.currentConversation {
+                            let timestamp = player.currentTime
+                            let timestampLabel = timestamp.shortDuration
+                            if let timestampURL = conversation.webURL(at: timestamp) {
+                                Divider()
+                                Button("Copy Link at \(timestampLabel)", systemImage: "link") {
+                                    copyLink(timestampURL, label: "Copied link at \(timestampLabel)")
+                                }
+                                ShareLink(item: timestampURL) {
+                                    Label("Share from \(timestampLabel)", systemImage: "square.and.arrow.up")
+                                }
                             }
-                            Button("Copy Call Link", systemImage: "link") {
-                                UIPasteboard.general.url = webURL
-                                Haptics.success()
+                            if let webURL = conversation.webURL {
+                                Divider()
+                                Button("Copy Call Link", systemImage: "doc.on.doc") {
+                                    copyLink(webURL, label: "Copied call link")
+                                }
+                                ShareLink(item: webURL) {
+                                    Label("Share Call Link", systemImage: "square.and.arrow.up")
+                                }
                             }
                         }
                     } label: {
@@ -2722,6 +2740,35 @@ struct NowPlayingView: View {
 
                 Spacer()
 
+                if let conversation = player.currentConversation {
+                    let timestamp = player.currentTime
+                    let timestampLabel = timestamp.shortDuration
+                    Menu {
+                        if let timestampURL = conversation.webURL(at: timestamp) {
+                            Button("Copy link at \(timestampLabel)", systemImage: "link") {
+                                copyLink(timestampURL, label: "Copied link at \(timestampLabel)")
+                            }
+                            ShareLink(item: timestampURL) {
+                                Label("Share from \(timestampLabel)", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                        if let webURL = conversation.webURL {
+                            Divider()
+                            Button("Copy call link", systemImage: "doc.on.doc") {
+                                copyLink(webURL, label: "Copied call link")
+                            }
+                            ShareLink(item: webURL) {
+                                Label("Share call link", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.body.weight(.medium))
+                            .frame(width: 28, height: 28)
+                    }
+                    .accessibilityLabel("Share from timestamp")
+                }
+
                 AirPlayRoutePicker()
                     .frame(width: 28, height: 28)
 
@@ -2773,6 +2820,19 @@ struct NowPlayingView: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color.accentColor)
+    }
+
+    private func copyLink(_ url: URL, label: String) {
+        UIPasteboard.general.url = url
+        UIPasteboard.general.string = url.absoluteString
+        Haptics.success()
+        copyToastTask?.cancel()
+        copyToast = label
+        copyToastTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            copyToast = nil
+        }
     }
 
     private func createDraftFromSelection() {
@@ -2879,6 +2939,7 @@ struct TranscriptView: View {
     var searchQuery: String = ""
     var activeSearchMatchID: String?
     var searchScrollNonce: Int = 0
+    var onCopyTimestampLink: (TimeInterval) -> Void
     var onCreateSnippet: (SnippetDraft) -> Void
     @State private var followPlayback = true
     @State private var scrollRequestID: String?
@@ -2904,6 +2965,7 @@ struct TranscriptView: View {
                                 speakerColor: speakerColors[segment.speaker?.stableID ?? ""] ?? .indigo,
                                 searchQuery: searchQuery,
                                 isActiveSearchMatch: activeSearchMatchID == segment.id,
+                                timestampURL: player.currentConversation?.webURL(at: segment.startTime),
                                 onTap: {
                                     if selection.isSelecting {
                                         selection.select(segment)
@@ -2914,6 +2976,9 @@ struct TranscriptView: View {
                                 },
                                 onCopy: {
                                     UIPasteboard.general.string = segment.text
+                                },
+                                onCopyTimestampLink: {
+                                    onCopyTimestampLink(segment.startTime)
                                 },
                                 onCreateSnippet: {
                                     guard let conversation = player.currentConversation,
@@ -3025,8 +3090,10 @@ struct TranscriptSegmentView: View, Equatable {
     var speakerColor: Color = .indigo
     var searchQuery: String = ""
     var isActiveSearchMatch: Bool = false
+    let timestampURL: URL?
     let onTap: () -> Void
     let onCopy: () -> Void
+    let onCopyTimestampLink: () -> Void
     let onCreateSnippet: () -> Void
     let onStartRange: () -> Void
 
@@ -3037,6 +3104,7 @@ struct TranscriptSegmentView: View, Equatable {
             && lhs.speakerColor == rhs.speakerColor
             && lhs.searchQuery == rhs.searchQuery
             && lhs.isActiveSearchMatch == rhs.isActiveSearchMatch
+            && lhs.timestampURL == rhs.timestampURL
     }
 
     var body: some View {
@@ -3063,7 +3131,14 @@ struct TranscriptSegmentView: View, Equatable {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Menu {
-                    Button("Copy", systemImage: "doc.on.doc", action: onCopy)
+                    if let timestampURL {
+                        Button("Copy link at \(segment.startTime.shortDuration)", systemImage: "link", action: onCopyTimestampLink)
+                        ShareLink(item: timestampURL) {
+                            Label("Share from \(segment.startTime.shortDuration)", systemImage: "square.and.arrow.up")
+                        }
+                        Divider()
+                    }
+                    Button("Copy text", systemImage: "doc.on.doc", action: onCopy)
                     Button("Create snippet", systemImage: "scissors", action: onCreateSnippet)
                     Button("Select range…", systemImage: "selection.pin.in.out", action: onStartRange)
                 } label: {
@@ -3106,7 +3181,14 @@ struct TranscriptSegmentView: View, Equatable {
         // the whole thing into a screen-filling translucent copy — it shows a
         // compact card instead (same pattern as link previews in Messages).
         .contextMenu {
-            Button("Copy", systemImage: "doc.on.doc", action: onCopy)
+            if let timestampURL {
+                Button("Copy link at \(segment.startTime.shortDuration)", systemImage: "link", action: onCopyTimestampLink)
+                ShareLink(item: timestampURL) {
+                    Label("Share from \(segment.startTime.shortDuration)", systemImage: "square.and.arrow.up")
+                }
+                Divider()
+            }
+            Button("Copy text", systemImage: "doc.on.doc", action: onCopy)
             Button("Create snippet", systemImage: "scissors", action: onCreateSnippet)
             Button("Select range…", systemImage: "selection.pin.in.out", action: onStartRange)
         } preview: {
@@ -3730,7 +3812,21 @@ struct CallDetailView: View {
     }
 
     private var sharingSection: some View {
-        Section("Sharing") {
+        Section {
+            if player.currentConversation?.id == conversation.id,
+               let timestampURL = conversation.webURL(at: player.currentTime) {
+                let timestampLabel = player.currentTime.shortDuration
+                ShareLink(item: timestampURL) {
+                    Label("Share from \(timestampLabel)", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    UIPasteboard.general.url = timestampURL
+                    UIPasteboard.general.string = timestampURL.absoluteString
+                    Haptics.success()
+                } label: {
+                    Label("Copy link at \(timestampLabel)", systemImage: "link")
+                }
+            }
             if let webURL = conversation.webURL {
                 ShareLink(item: webURL) {
                     Label("Share call link", systemImage: "square.and.arrow.up")
@@ -3738,7 +3834,7 @@ struct CallDetailView: View {
                 Button {
                     UIPasteboard.general.url = webURL
                     UIPasteboard.general.string = webURL.absoluteString
-                    Haptics.tap()
+                    Haptics.success()
                 } label: {
                     Label("Copy call link", systemImage: "doc.on.doc")
                 }
@@ -3755,6 +3851,10 @@ struct CallDetailView: View {
             } label: {
                 Label("Create snippet around current moment", systemImage: "scissors")
             }
+        } header: {
+            Text("Sharing")
+        } footer: {
+            Text("Timestamp links open at that exact spot for teammates in Attention. Use a snippet for sharing outside your team.")
         }
     }
 }
